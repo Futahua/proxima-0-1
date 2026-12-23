@@ -572,6 +572,9 @@
   }
 
   function render() {
+    if (typeof renderCalendarLiveBlobs === 'function' && !$('#calendarTimelinePeek')?.hidden) {
+      renderCalendarLiveBlobs();
+    }
     const { tasks, running, outsiders, allocation, run } = viewModel();
 
     // A rebuild replaces every column's children, so any drop highlight left on
@@ -2664,24 +2667,409 @@
   // The timeline's document-level shortcuts exist even when its page is
   // displayed under Calendar. Do not let them edit timeline history in peek.
   document.addEventListener('keydown',event=>{
-    if(timelinePeek.hidden||document.querySelector('dialog[open]')||event.target.closest?.('input,textarea,select,[contenteditable="true"]'))return;
+    if(!timelineHost.classList.contains('is-calendar-peek')||document.querySelector('dialog[open]')||event.target.closest?.('input,textarea,select,[contenteditable="true"]'))return;
     if(['Delete','z','y'].includes(event.key)||['Z','Y'].includes(event.key)){
       event.preventDefault();event.stopImmediatePropagation();
     }
   },true);
   document.addEventListener('paste',event=>{
-    if(timelinePeek.hidden||document.querySelector('dialog[open]')||event.target.closest?.('input,textarea,[contenteditable="true"]'))return;
+    if(!timelineHost.classList.contains('is-calendar-peek')||document.querySelector('dialog[open]')||event.target.closest?.('input,textarea,select,[contenteditable="true"]'))return;
     event.preventDefault();event.stopImmediatePropagation();
   },true);
   for(const [id,factor] of [['calendarTimelineZoomIn',1.25],['calendarTimelineZoomOut',.8]])$('#'+id).addEventListener('click',event=>{event.stopPropagation();const box=$('#exactTimeline').getBoundingClientRect();zoomPeek(factor,box.left+box.width/2);});
+  const calendarLiveBlobs=$('#calendarLiveBlobs');
+  const calendarGroupExpKey='proxima.timeline.layout.v1:expanded-groups';
+  let calendarDragIgnoreClick=0;
+  function readCalendarExpandedGroups(){
+    try{
+      const saved=JSON.parse(localStorage.getItem(calendarGroupExpKey)||'[]');
+      return new Set(Array.isArray(saved)?saved.filter(x=>typeof x==='string'):[]);
+    }catch{return new Set();}
+  }
+  function writeCalendarExpandedGroups(set){
+    try{localStorage.setItem(calendarGroupExpKey,JSON.stringify([...set]));}catch{}
+  }
+  function buildCalendarLiveRows(query='',filter=null){
+    const raw=Store.timelineIntervals?.()||[];
+    const byId=new Map(raw.map(x=>[x.id,x]));
+    const contained=new Set(raw.flatMap(x=>Array.isArray(x.groupChildren)?x.groupChildren:[]));
+    const expanded=readCalendarExpandedGroups();
+    const sortItems=(a,b)=>(a.rowOrder||0)-(b.rowOrder||0)||Date.parse(a.start)-Date.parse(b.start);
+    const norm=v=>String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/Đ/g,'d').toLocaleLowerCase().trim();
+    const q=norm(query);
+    const memo=new Map();
+    function liveCountOf(id,seen=new Set()){
+      if(memo.has(id))return memo.get(id);
+      const item=byId.get(id);
+      if(!item||seen.has(id))return 0;
+      if(!Array.isArray(item.groupChildren)){
+        const v=item.followNow&&!item.taskBlob&&(!filter||filter(item))?1:0;
+        memo.set(id,v);return v;
+      }
+      const next=new Set(seen);next.add(id);
+      let count=0;
+      for(const cid of item.groupChildren)count+=liveCountOf(cid,next);
+      memo.set(id,count);return count;
+    }
+    const matchMemo=new Map();
+    function matchesQuery(id,ancestorMatched=false,seen=new Set()){
+      if(!q)return true;
+      const key=id+'|'+(ancestorMatched?1:0);
+      if(matchMemo.has(key))return matchMemo.get(key);
+      const item=byId.get(id);
+      if(!item||seen.has(id))return false;
+      const self=ancestorMatched||norm(item.name).includes(q);
+      if(!Array.isArray(item.groupChildren)){
+        const v=liveCountOf(id)>0&&self;
+        matchMemo.set(key,v);return v;
+      }
+      const next=new Set(seen);next.add(id);
+      const childHit=item.groupChildren.some(cid=>matchesQuery(cid,self,next));
+      const v=liveCountOf(id)>0&&childHit;
+      matchMemo.set(key,v);return v;
+    }
+    const roots=raw.filter(x=>!contained.has(x.id)&&liveCountOf(x.id)>0&&matchesQuery(x.id,false)).sort(sortItems);
+    const rows=[];
+    let hueIndex=0;
+    function walk(item,depth,parentId,ancestors,ancestorMatched){
+      const isGroup=Array.isArray(item.groupChildren);
+      const liveCount=liveCountOf(item.id);
+      const selfMatched=ancestorMatched||(q?norm(item.name).includes(q):false);
+      const isOpen=isGroup&&(q?true:expanded.has(item.id));
+      const hue=isGroup?((hueIndex++*67+320)%360):0;
+      rows.push({item,isGroup,isOpen,liveCount,depth,parentId,ancestors,hue});
+      if(isGroup&&isOpen){
+        const children=item.groupChildren.map(cid=>byId.get(cid)).filter(c=>c&&liveCountOf(c.id)>0&&matchesQuery(c.id,selfMatched)).sort(sortItems);
+        const nextAncestors=[...ancestors,{id:item.id,hue}];
+        for(const child of children)walk(child,depth+1,item.id,nextAncestors,selfMatched);
+      }
+    }
+    for(const rootItem of roots)walk(rootItem,0,null,[],false);
+    return rows;
+  }
+  function isDescendantInterval(parentId,candidateId){
+    const byId=new Map((Store.timelineIntervals?.()||[]).map(x=>[x.id,x]));
+    const seen=new Set();
+    const walk=id=>{
+      if(!id||seen.has(id))return false;
+      seen.add(id);
+      if(id===candidateId)return true;
+      const node=byId.get(id);
+      if(!Array.isArray(node?.groupChildren))return false;
+      return node.groupChildren.some(walk);
+    };
+    return walk(parentId);
+  }
+  function animateCalendarLiveRows(rowEls,staggerMs=18){
+    if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+    rowEls.forEach((el,i)=>{
+      el.animate(
+        [{opacity:0,transform:'translateY(12px) scale(.985)'},{opacity:1,transform:'translateY(0) scale(1)'}],
+        {duration:240,delay:Math.min(180,i*staggerMs),easing:'cubic-bezier(.22,.8,.25,1)',fill:'backwards'}
+      );
+    });
+  }
+  function renderLiveBlobsInto(container,{animate=false,animateGroupId=null,onSelect=null,query='',activeId=null,onResize=null,filter=null}={}){
+    if(!container)return;
+    const rows=buildCalendarLiveRows(query,filter);
+    const liveTask=Store.liveTimelineTask?.();
+    const remoteReadOnly=!!globalThis.__proximaDevice&&!globalThis.__proximaDevice.canControl;
+    const selectBlob=onSelect||(id=>window.ProximaBlobWorkspaces?.open(id));
+    container.replaceChildren();
+    if(!rows.length){
+      const empty=document.createElement('div');
+      empty.className='calendar-live-blobs-empty';
+      empty.textContent=query?'No matching live blobs':'No live blobs';
+      container.append(empty);
+      onResize?.();
+      return;
+    }
+    const created=[];
+    const groupAnimated=[];
+    const toggleGroup=groupId=>{
+      const expanded=readCalendarExpandedGroups();
+      const opening=!expanded.has(groupId);
+      if(opening)expanded.add(groupId);else expanded.delete(groupId);
+      writeCalendarExpandedGroups(expanded);
+      renderLiveBlobsInto(container,{animateGroupId:opening?groupId:null,onSelect,query,activeId,onResize,filter});
+      if(container!==calendarLiveBlobs&&calendarLiveBlobs&&!timelinePeek.hidden)renderLiveBlobsInto(calendarLiveBlobs);
+    };
+    for(const entry of rows){
+      const {item,isGroup,isOpen,liveCount,depth,parentId,ancestors,hue}=entry;
+      const row=document.createElement('div');
+      row.className='calendar-live-blob'+(isGroup?' is-group':'')+(isOpen?' is-open':'')+(activeId&&activeId===item.id?' is-active-pick':'');
+      row.setAttribute('role','listitem');
+      row.tabIndex=0;
+      row.dataset.intervalId=item.id;
+      row.dataset.rowId=item.rowId||item.id;
+      row.dataset.depth=String(depth);
+      if(parentId)row.dataset.parentId=parentId;
+      if(liveTask?.intervalId===item.id)row.classList.add('is-running');
+      if(ancestors.length){
+        const guides=document.createElement('span');
+        guides.className='calendar-live-guides';
+        for(const anc of ancestors){
+          const g=document.createElement('button');
+          g.type='button';
+          g.className='calendar-live-guide';
+          g.dataset.guideGroupId=anc.id;
+          g.style.setProperty('--guide-color','oklch(68% 0.18 '+anc.hue+'deg)');
+          g.title='Collapse group';
+          g.setAttribute('aria-label','Collapse group');
+          g.addEventListener('pointerenter',()=>{
+            container.querySelectorAll('.calendar-live-guide[data-guide-group-id="'+CSS.escape(anc.id)+'"]').forEach(n=>n.classList.add('is-hover'));
+          });
+          g.addEventListener('pointerleave',()=>{
+            container.querySelectorAll('.calendar-live-guide.is-hover').forEach(n=>n.classList.remove('is-hover'));
+          });
+          g.addEventListener('pointerdown',e=>e.stopPropagation());
+          g.addEventListener('click',e=>{e.stopPropagation();toggleGroup(anc.id);});
+          guides.append(g);
+        }
+        row.append(guides);
+      }
+      if(isGroup){
+        const bar=document.createElement('span');
+        bar.className='calendar-live-group-accent';
+        bar.style.background='oklch(68% 0.18 '+hue+'deg)';
+        const chev=document.createElement('span');
+        chev.className='calendar-live-chevron';
+        chev.textContent=isOpen?'▾':'▸';
+        const name=document.createElement('span');
+        name.className='calendar-live-blob-name';
+        name.textContent=item.name||'Untitled group';
+        const count=document.createElement('span');
+        count.className='calendar-live-group-count';
+        count.textContent=String(liveCount);
+        row.append(bar,chev,name,count);
+      }else{
+        const dot=document.createElement('span');
+        dot.className='calendar-live-blob-dot';
+        dot.style.background=item.color||'#a1cc43';
+        const icon=document.createElement('span');
+        icon.className='calendar-live-blob-icon';
+        if(typeof ExactTimeline?.paintBlobProjectIcon==='function')ExactTimeline.paintBlobProjectIcon(icon,item);
+        const name=document.createElement('span');
+        name.className='calendar-live-blob-name';
+        name.textContent=item.name||'Untitled';
+        row.append(dot,icon,name);
+      }
+      row.addEventListener('click',()=>{
+        if(performance.now()<calendarDragIgnoreClick)return;
+        if(isGroup)toggleGroup(item.id);
+        else selectBlob(item.id);
+      });
+      row.addEventListener('keydown',e=>{
+        if(e.key==='Enter'||e.key===' '){
+          e.preventDefault();
+          if(isGroup)toggleGroup(item.id);
+          else selectBlob(item.id);
+        }
+      });
+      if(!remoteReadOnly){
+        row.addEventListener('pointerdown',e=>{
+          if(e.button!==0||e.target.closest('.calendar-live-guide'))return;
+          const originY=e.clientY;
+          let moved=false,dropTarget=null,dropMode=null;
+          const clearDrop=()=>{
+            container.querySelectorAll('.is-drop-before,.is-drop-after,.is-drop-into').forEach(n=>n.classList.remove('is-drop-before','is-drop-after','is-drop-into'));
+          };
+          const onMove=ev=>{
+            if(!moved&&Math.abs(ev.clientY-originY)<5)return;
+            if(!moved){
+              moved=true;
+              row.classList.add('is-dragging');
+              container.classList.add('is-reordering');
+              try{row.setPointerCapture(e.pointerId);}catch{}
+            }
+            clearDrop();dropTarget=null;dropMode=null;
+            const els=[...container.querySelectorAll('.calendar-live-blob')];
+            for(const el of els){
+              if(el===row)continue;
+              const rect=el.getBoundingClientRect();
+              if(ev.clientY>=rect.top&&ev.clientY<=rect.bottom){
+                const frac=(ev.clientY-rect.top)/Math.max(1,rect.height);
+                const targetId=el.dataset.intervalId;
+                if(isGroup&&isDescendantInterval(item.id,targetId))return;
+                dropTarget=el;
+                if(el.classList.contains('is-group')&&!isGroup&&frac>0.28&&frac<0.72){
+                  dropMode='into';el.classList.add('is-drop-into');
+                }else if(frac<0.5){
+                  dropMode='before';el.classList.add('is-drop-before');
+                }else{
+                  dropMode='after';el.classList.add('is-drop-after');
+                }
+                return;
+              }
+            }
+          };
+          const onEnd=async ev=>{
+            if(ev.pointerId!==e.pointerId)return;
+            window.removeEventListener('pointermove',onMove);
+            window.removeEventListener('pointerup',onEnd);
+            window.removeEventListener('pointercancel',onEnd);
+            try{row.releasePointerCapture(e.pointerId);}catch{}
+            row.classList.remove('is-dragging');
+            container.classList.remove('is-reordering');
+            clearDrop();
+            if(!moved)return;
+            calendarDragIgnoreClick=performance.now()+280;
+            if(ev.type==='pointercancel'||!dropTarget||!dropMode)return;
+            const targetId=dropTarget.dataset.intervalId;
+            const targetRowId=dropTarget.dataset.rowId;
+            const targetParentId=dropTarget.dataset.parentId||null;
+            const all=Store.timelineIntervals?.()||[];
+            const revisions=Object.fromEntries(all.map(x=>[x.id,x.rev]));
+            let command=null;
+            if(dropMode==='into'){
+              command={type:'timeline-group.add',payload:{intervalIds:[item.id],revisions,groupId:targetId}};
+            }else if(parentId||targetParentId){
+              command={type:'timeline-group.reorder',payload:{intervalIds:[item.id],revisions,anchorId:targetId,after:dropMode==='after'}};
+            }else{
+              const topRows=rows.filter(r=>!r.parentId);
+              const targetIdx=topRows.findIndex(r=>r.item.id===targetId);
+              let beforeRowId=null;
+              if(dropMode==='before'){
+                beforeRowId=targetRowId;
+              }else{
+                const nextTop=topRows[targetIdx+1];
+                beforeRowId=nextTop?(nextTop.item.rowId||nextTop.item.id):null;
+              }
+              command={type:'timeline-queue.reorder-rows',payload:{rowIds:[item.rowId||item.id],beforeRowId}};
+            }
+            if(command){
+              await Store.command(command);
+              renderLiveBlobsInto(container,{onSelect});
+              if(container!==calendarLiveBlobs&&calendarLiveBlobs&&!timelinePeek.hidden)renderLiveBlobsInto(calendarLiveBlobs);
+              const tl=$('#exactTimeline');
+              if(tl)ExactTimeline.mount(tl,Store).refresh();
+            }
+          };
+          window.addEventListener('pointermove',onMove);
+          window.addEventListener('pointerup',onEnd);
+          window.addEventListener('pointercancel',onEnd);
+        });
+      }
+      container.append(row);
+      created.push(row);
+      if(animateGroupId&&ancestors.some(a=>a.id===animateGroupId))groupAnimated.push(row);
+    }
+    if(animate)animateCalendarLiveRows(created,18);
+    else if(groupAnimated.length)animateCalendarLiveRows(groupAnimated,14);
+    onResize?.();
+  }
+  function mountSearchableLiveBlobs(host,{onSelect=null,onClose=null,onResize=null,filter=null}={}){
+    host.replaceChildren();
+    const bar=document.createElement('div');
+    bar.className='calendar-live-search-bar is-empty';
+    const input=document.createElement('input');
+    input.type='text';
+    input.className='calendar-live-search';
+    input.setAttribute('aria-label','Filter live blobs');
+    input.autocomplete='off';
+    input.spellcheck=false;
+    bar.append(input);
+    const list=document.createElement('div');
+    list.className='calendar-live-blobs';
+    list.setAttribute('role','list');
+    host.append(bar,list);
+    let activeId=null;
+    const leafEls=()=>[...list.querySelectorAll('.calendar-live-blob:not(.is-group)')];
+    const applyActive=(id,scroll=true)=>{
+      activeId=id;
+      list.querySelectorAll('.calendar-live-blob.is-active-pick').forEach(n=>n.classList.remove('is-active-pick'));
+      if(!id)return;
+      const hit=list.querySelector('.calendar-live-blob[data-interval-id="'+CSS.escape(id)+'"]');
+      if(hit){hit.classList.add('is-active-pick');if(scroll)hit.scrollIntoView({block:'nearest'});}
+    };
+    const reportHeight=()=>{
+      if(!onResize)return;
+      const h=bar.offsetHeight+list.scrollHeight+4;
+      onResize(h);
+    };
+    const repaint=(animate=false)=>{
+      const q=input.value;
+      bar.classList.toggle('is-empty',!q);
+      renderLiveBlobsInto(list,{animate,onSelect,query:q,activeId,onResize:reportHeight,filter});
+      const leaves=leafEls();
+      if(!leaves.length){activeId=null;return;}
+      if(!activeId||!leaves.some(n=>n.dataset.intervalId===activeId)){
+        applyActive(q?leaves[0].dataset.intervalId:null,false);
+      }
+    };
+    input.addEventListener('input',()=>repaint(false));
+    const onKeyDown=e=>{
+      if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+        e.preventDefault();
+        const leaves=leafEls();
+        if(!leaves.length)return;
+        const cur=leaves.findIndex(n=>n.dataset.intervalId===activeId);
+        const dir=e.key==='ArrowDown'?1:-1;
+        const next=cur<0?(dir>0?0:leaves.length-1):(cur+dir+leaves.length)%leaves.length;
+        applyActive(leaves[next].dataset.intervalId,true);
+        return;
+      }
+      if(e.key==='Enter'&&!e.isComposing){
+        e.preventDefault();
+        const leaves=leafEls();
+        const targetId=activeId||leaves[0]?.dataset.intervalId;
+        if(targetId)(onSelect||(id=>window.ProximaBlobWorkspaces?.open(id)))(targetId);
+        return;
+      }
+      if(e.key==='Escape'){
+        e.preventDefault();
+        if(input.value){input.value='';activeId=null;repaint(false);}
+        else onClose?.();
+        return;
+      }
+      if(document.activeElement!==input&&e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
+        input.focus();
+      }
+    };
+    host.addEventListener('keydown',onKeyDown,true);
+    repaint(true);
+    return {
+      refresh(animate=true){
+        input.value='';activeId=null;
+        repaint(animate);
+        input.focus({preventScroll:true});
+      },
+      focus(){input.focus({preventScroll:true});}
+    };
+  }
+  function renderCalendarLiveBlobs(opts={}){renderLiveBlobsInto(calendarLiveBlobs,opts);}
+  window.ProximaLiveBlobs={render:renderLiveBlobsInto,mountSearchable:mountSearchableLiveBlobs};
+  const quickSwitchChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('proxima-quickswitch'):null;
+  if(new URLSearchParams(location.search).has('quickswitch')){
+    document.documentElement.classList.add('proxima-quickswitch-window');
+    const qsRoot=document.createElement('div');
+    qsRoot.id='quickswitchRoot';
+    qsRoot.className='quickswitch-root';
+    document.body.append(qsRoot);
+    const closeWin=()=>window.ProximaWorkspaces?.request('papers:project:quickswitch-close').catch(()=>{});
+    const resizeWin=h=>window.ProximaWorkspaces?.request('papers:project:quickswitch-resize',{height:h}).catch(()=>{});
+    const controller=mountSearchableLiveBlobs(qsRoot,{
+      onSelect:id=>{quickSwitchChannel?.postMessage({type:'open-blob',id});closeWin();},
+      onClose:closeWin,
+      onResize:resizeWin
+    });
+    window.ProximaQuickSwitch={onOpen(){controller.refresh(true);}};
+    setTimeout(()=>controller.refresh(true),60);
+  }else if(quickSwitchChannel){
+    quickSwitchChannel.onmessage=ev=>{
+      if(ev.data?.type==='open-blob'&&typeof ev.data.id==='string'){
+        void window.ProximaBlobWorkspaces?.open(ev.data.id);
+      }
+    };
+  }
   function placeTimelineForOverview(surface){
     const peek=surface==='schedule'&&overviewMode==='calendar';
-    if(peek&&timelineHost.parentNode!==timelinePeek)timelinePeek.append(timelineHost);
-    else if(!peek&&timelineHost.parentNode===timelinePeek)timelineHome.after(timelineHost);
-    timelinePeek.hidden=!peek;peekDivider.hidden=!peek;timelineHost.classList.toggle('is-calendar-peek',peek);
+    const wasHidden=timelinePeek.hidden;
+    if(timelineHost.parentNode===timelinePeek)timelineHome.after(timelineHost);
+    timelinePeek.hidden=!peek;peekDivider.hidden=!peek;timelineHost.classList.remove('is-calendar-peek');
     const remoteReadOnly=!!globalThis.__proximaDevice&&!globalThis.__proximaDevice.canControl;
-    timelineHost.inert=false;ExactTimeline.mount($('#exactTimeline'),Store,{layoutKey:'proxima.timeline.layout.v1'}).configure({readOnly:peek||remoteReadOnly,remoteReadOnly});
-    if(peek)requestAnimationFrame(sizeCalendarPeek);
+    timelineHost.inert=false;ExactTimeline.mount($('#exactTimeline'),Store,{layoutKey:'proxima.timeline.layout.v1'}).configure({readOnly:remoteReadOnly,remoteReadOnly});
+    if(peek){renderCalendarLiveBlobs({animate:wasHidden});requestAnimationFrame(sizeCalendarPeek);}
     else $('#schedule .schedule-frame').style.removeProperty('flex');
   }
   const returnHeader=document.querySelector('.schedule-head');
@@ -2690,19 +3078,45 @@
   returnHeader.addEventListener('pointermove',event=>returnHeader.classList.toggle('is-return-hover',isBlankHeader(event)));returnHeader.addEventListener('pointerleave',()=>returnHeader.classList.remove('is-return-hover'));
   const overviewHeading=document.querySelector('.schedule-heading');
   const overviewUnderline=document.createElement('span');overviewUnderline.className='overview-sliding-underline';overviewUnderline.setAttribute('aria-hidden','true');overviewHeading.append(overviewUnderline);
-  let overviewAnimations=[],overviewGhost=null,overviewTransition=0,overviewShared=[];
+  let overviewAnimations=[],overviewGhost=null,peekGhost=null,overviewTransition=0,overviewShared=[];
   function positionOverviewUnderline(){const button=document.getElementById(overviewButtons[overviewMode]);if(!button)return;const box=button.getBoundingClientRect(),host=overviewHeading.getBoundingClientRect();overviewUnderline.style.width=box.width+'px';overviewUnderline.style.transform='translateX('+(box.left-host.left)+'px)';}
   new ResizeObserver(positionOverviewUnderline).observe(overviewHeading);
-  function clearOverviewMotion(){for(const animation of overviewAnimations)animation.cancel();overviewAnimations=[];overviewGhost?.remove();overviewGhost=null;for(const item of overviewShared){item.clone.remove();item.target.style.visibility=item.visibility;}overviewShared=[];}
+  function clearOverviewMotion(){for(const animation of overviewAnimations)animation.cancel();overviewAnimations=[];overviewGhost?.remove();overviewGhost=null;peekGhost?.remove();peekGhost=null;for(const item of overviewShared){item.clone.remove();item.target.style.visibility=item.visibility;}overviewShared=[];}
   function overviewSharedElements(container){const result=new Map();if(!container)return result;for(const node of container.querySelectorAll('.exact-horizontal-event,.schedule-event,.date-strip-cell,.exact-tick,.schedule-time-labels > div')){const box=node.getBoundingClientRect(),clip=node.closest('.schedule-body,.exact-tracks,.exact-horizontal-schedule')?.getBoundingClientRect();if(clip&&(box.bottom<=clip.top||box.top>=clip.bottom||box.right<=clip.left||box.left>=clip.right))continue;if(box.width<.5||box.height<.5||box.bottom<0||box.top>innerHeight||box.right<0||box.left>innerWidth)continue;const key=node.matches('.exact-tick,.schedule-time-labels > div')?'hour:'+node.dataset.hour:node.matches('.date-strip-cell')?'date:'+node.dataset.dateKey:'event:'+node.dataset.eventId+':'+(node.dataset.occurrenceKey||node.dataset.start||'');if(!key.endsWith('undefined')&&!result.has(key))result.set(key,{node,box});}return result;}
+  function makeOverviewGhost(source,hideShared=false){
+    if(!source||!source.getClientRects().length)return null;
+    const box=source.getBoundingClientRect(),clone=source.cloneNode(true);
+    clone.removeAttribute('id');clone.querySelectorAll('[id]').forEach(x=>x.removeAttribute('id'));
+    if(hideShared)clone.querySelectorAll('.schedule-event,.date-strip-cell').forEach(x=>x.style.visibility='hidden');
+    clone.setAttribute('aria-hidden','true');clone.classList.add('overview-page-ghost');
+    Object.assign(clone.style,{position:'fixed',inset:'auto',left:box.left+'px',top:box.top+'px',width:box.width+'px',height:box.height+'px',margin:'0',pointerEvents:'none',zIndex:'20',overflow:'hidden'});
+    document.body.append(clone);return clone;
+  }
   function changeOverview(mode,force=false){
-    if(mode===overviewMode&&!force)return;const old=overviewMode,token=++overviewTransition;clearOverviewMotion();const moving=old!=='projects'&&mode!=='projects'&&!matchMedia('(prefers-reduced-motion: reduce)').matches,timelineBefore=timelineHost.getBoundingClientRect(),content=old==='calendar'?document.querySelector('.schedule-frame'):document.getElementById('timekeeping'),shared=moving?overviewSharedElements(content):new Map();
-    if(moving&&old==='calendar'){const source=content;if(source?.getClientRects().length){const box=source.getBoundingClientRect(),clone=source.cloneNode(true);clone.removeAttribute('id');clone.querySelectorAll('[id]').forEach(x=>x.removeAttribute('id'));if(old==='calendar')clone.querySelectorAll('.schedule-event,.date-strip-cell').forEach(x=>x.style.visibility='hidden');clone.setAttribute('aria-hidden','true');clone.classList.add('overview-page-ghost');Object.assign(clone.style,{position:'fixed',inset:'auto',left:box.left+'px',top:box.top+'px',width:box.width+'px',height:box.height+'px',margin:'0',pointerEvents:'none',zIndex:'20',overflow:'hidden'});document.body.append(clone);overviewGhost=clone;}}
+    if(mode===overviewMode&&!force)return;const old=overviewMode,token=++overviewTransition;clearOverviewMotion();const moving=old!=='projects'&&mode!=='projects'&&!matchMedia('(prefers-reduced-motion: reduce)').matches,content=old==='calendar'?document.querySelector('.schedule-frame'):document.getElementById('timekeeping'),shared=moving?overviewSharedElements(content):new Map();
+    if(moving&&old==='calendar'){
+      overviewGhost=makeOverviewGhost(content,true);
+      if(!timelinePeek.hidden)peekGhost=makeOverviewGhost(timelinePeek,false);
+    }else if(moving&&old==='board'){
+      overviewGhost=makeOverviewGhost(content,false);
+    }
     if(mode==='calendar')delete $('#scheduleBody').dataset.scrollKey;overviewMode=mode;if(mode!=='projects')lastMainOverview=mode;localStorage.setItem('proxima:overview-mode',mode);applyRoute();positionOverviewUnderline();if(!moving)return;
-    const incoming=mode==='calendar'?document.querySelector('.schedule-frame'):document.getElementById('timekeeping'),options={duration:460,easing:'cubic-bezier(.22,.8,.25,1)',fill:'none'};
-    if(overviewGhost)overviewAnimations.push(overviewGhost.animate(old==='board'?[{transform:'translateY(0)',opacity:1},{transform:'translateY(65vh)',opacity:0}]:[{transform:'translateY(0)',opacity:1},{transform:'translateY(-120px)',opacity:0}],options));
-    
-    requestAnimationFrame(()=>{if(token!==overviewTransition)return;sizeCalendarPeek();const destinations=overviewSharedElements(incoming),timelineAfter=timelineHost.getBoundingClientRect();if(mode==='calendar')overviewAnimations.push(incoming.animate([{transform:'translateY(-120px)',opacity:0},{transform:'translateY(0)',opacity:1}],options));if(timelineBefore.width&&timelineAfter.width)overviewAnimations.push(timelineHost.animate([{transform:'translate('+(timelineBefore.left-timelineAfter.left)+'px,'+(timelineBefore.top-timelineAfter.top)+'px)'},{transform:'translate(0,0)'}],options));for(const [key,source] of shared){const destination=destinations.get(key);if(!destination)continue;const clone=source.node.cloneNode(true),style=getComputedStyle(source.node);clone.style.font=style.font;clone.style.color=style.color;clone.style.textAlign=style.textAlign;clone.removeAttribute('id');clone.setAttribute('aria-hidden','true');clone.classList.add('overview-shared-morph');Object.assign(clone.style,{position:'fixed',left:source.box.left+'px',top:source.box.top+'px',width:source.box.width+'px',height:source.box.height+'px',margin:'0',transformOrigin:'0 0',pointerEvents:'none',zIndex:'30',overflow:'hidden'});document.body.append(clone);overviewShared.push({clone,target:destination.node,visibility:destination.node.style.visibility});destination.node.style.visibility='hidden';const box=destination.box;overviewAnimations.push(clone.animate([{left:source.box.left+'px',top:source.box.top+'px',width:source.box.width+'px',height:source.box.height+'px',opacity:1},{left:box.left+'px',top:box.top+'px',width:box.width+'px',height:box.height+'px',opacity:1}],options));}Promise.all(overviewAnimations.map(a=>a.finished.catch(()=>{}))).then(()=>{if(token===overviewTransition)clearOverviewMotion();});});
+    const incoming=mode==='calendar'?document.querySelector('.schedule-frame'):document.getElementById('timekeeping'),options={duration:420,easing:'cubic-bezier(.22,.8,.25,1)',fill:'none'};
+    if(overviewGhost)overviewAnimations.push(overviewGhost.animate(old==='board'?[{transform:'translateY(0)',opacity:1},{transform:'translateY(72px)',opacity:0}]:[{transform:'translateY(0)',opacity:1},{transform:'translateY(-120px)',opacity:0}],options));
+    if(peekGhost)overviewAnimations.push(peekGhost.animate([{transform:'translateY(0)',opacity:1},{transform:'translateY(64px)',opacity:0}],options));
+    requestAnimationFrame(()=>{
+      if(token!==overviewTransition)return;
+      sizeCalendarPeek();
+      const destinations=overviewSharedElements(incoming);
+      if(mode==='calendar'){
+        overviewAnimations.push(incoming.animate([{transform:'translateY(-120px)',opacity:0},{transform:'translateY(0)',opacity:1}],options));
+        if(!timelinePeek.hidden)overviewAnimations.push(timelinePeek.animate([{transform:'translateY(64px)',opacity:0},{transform:'translateY(0)',opacity:1}],options));
+      }else if(mode==='board'){
+        overviewAnimations.push(incoming.animate([{transform:'translateY(72px)',opacity:0},{transform:'translateY(0)',opacity:1}],options));
+      }
+      for(const [key,source] of shared){const destination=destinations.get(key);if(!destination)continue;const clone=source.node.cloneNode(true),style=getComputedStyle(source.node);clone.style.font=style.font;clone.style.color=style.color;clone.style.textAlign=style.textAlign;clone.removeAttribute('id');clone.setAttribute('aria-hidden','true');clone.classList.add('overview-shared-morph');Object.assign(clone.style,{position:'fixed',left:source.box.left+'px',top:source.box.top+'px',width:source.box.width+'px',height:source.box.height+'px',margin:'0',transformOrigin:'0 0',pointerEvents:'none',zIndex:'30',overflow:'hidden'});document.body.append(clone);overviewShared.push({clone,target:destination.node,visibility:destination.node.style.visibility});destination.node.style.visibility='hidden';const box=destination.box;overviewAnimations.push(clone.animate([{left:source.box.left+'px',top:source.box.top+'px',width:source.box.width+'px',height:source.box.height+'px',opacity:1},{left:box.left+'px',top:box.top+'px',width:box.width+'px',height:box.height+'px',opacity:1}],options));}
+      Promise.all(overviewAnimations.map(a=>a.finished.catch(()=>{}))).then(()=>{if(token===overviewTransition)clearOverviewMotion();});
+    });
   }
   function openTimelineSchedule(mode,time){scheduleMode=mode;scheduleCursor=new Date(time);rememberScheduleView();changeOverview('calendar',overviewMode==='calendar');}
   for(const [mode,id] of Object.entries(overviewButtons))document.getElementById(id).addEventListener('click',()=>{if(mode==='calendar'&&overviewMode==='calendar'&&scheduleMode==='month'){openTimelineSchedule('year',scheduleCursor.getTime());return;}changeOverview(mode==='projects'?'projects':overviewMode==='projects'?lastMainOverview:overviewMode==='calendar'?'board':'calendar');});
@@ -2730,7 +3144,7 @@
     $("#scheduleRange").textContent=scheduleMode==="year"?String(scheduleCursor.getFullYear()):scheduleCursor.toLocaleDateString("en-US",{month:"short",year:"numeric"});
     const board = surface === 'schedule' && overviewMode==='board';
     ['#boardHead', '#runbar', '#columns'].forEach(sel=>{$(sel).hidden=true;});
-    $('#timekeeping').hidden=surface!=='schedule'||overviewMode==='projects';
+    $('#timekeeping').hidden=surface!=='schedule'||overviewMode!=='board';
     $('#projectCanvas').hidden = surface !== 'project';
     $('#schedule .schedule-frame').hidden=overviewMode!=='calendar';
     $('#schedule').classList.toggle('overview-header-only',overviewMode!=='calendar');

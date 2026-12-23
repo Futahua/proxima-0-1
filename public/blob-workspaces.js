@@ -68,10 +68,9 @@
   const waitingDevices=peers.filter(peer=>(state.waiting||[]).includes(peer.name));
   root.ProximaBlobLayout?.setPendingSyncDevices(waitingDevices);
   const goTab=[...pane.parts.tabs.querySelectorAll('button')].find(tab=>tab.textContent.startsWith('Go'));if(goTab&&goTab.textContent.startsWith('Go')){goTab.textContent='Go'+waitingDevices.map(d=>' '+(d.kind==='phone'?'📱':'💻')+'*').join('');goTab.title=waitingDevices.length?'Waiting for '+waitingDevices.map(d=>d.name).join(', '):'Go';}
-  // Waiting is shown on Go only; errors and conflicts retain their messages.
-  pane.parts.status.hidden=!errors.length&&['synced','local','waiting'].includes(state.kind);
-  const conflicts=await root.ProximaWorkspaces.conflicts(ROOT);const area=pane.parts.conflicts;area.replaceChildren();area.hidden=!conflicts.length;
-  for(const conflict of conflicts){const row=document.createElement('div'),title=document.createElement('strong');title.textContent=conflict.name+' — both versions kept';row.append(title);for(const version of conflict.versions||[]){if(version.kind!=='content')continue;const choose=document.createElement('button');choose.type='button';choose.textContent='Keep '+version.device+' · '+version.hash.slice(0,7);choose.onclick=async()=>{choose.disabled=true;try{await root.ProximaWorkspaces.restore(ROOT,conflict.entryId,version.id);await report();}catch(error){pane.parts.status.textContent=error.message;choose.disabled=false;}};row.append(choose);}area.append(row);}
+  // Waiting is shown on Go only; hide conflict banner.
+  pane.parts.status.hidden=!errors.length&&['synced','local','waiting','conflict'].includes(state.kind);
+  const area=pane.parts.conflicts;area.replaceChildren();area.hidden=true;
  }catch(e){pane.parts.status.textContent=e.message;}}
  // One As you Go page stays alive for every blob: opening another blob moves it to that folder
  // instead of loading As you Go again, and a new page stays invisible until its first themed render.
@@ -104,8 +103,9 @@
  async function mount(id,request=openSequence){build();const item=Store.timelineIntervals().find(x=>x.id===id);if(!item)throw Error('This blob no longer exists.');pane.hidden=false;selected=id;pane.parts.title.textContent=item.name;
   if(activeKind==='task'){await showTask(item);return;}
   root.ProximaBlobTasks?.hide();
-  const shared=location.protocol==='papers-backpack:'&&bindings(item).some(b=>b.kind==='appflowy')&&isV2(item)&&!folders.get(item.template.folderId)?.binned;
-  if(shared){const requestedKind=activeKind;await root.ProximaFullAppFlowy?.suspend();root.ProximaBlobLayout.setTaskName(item.name);settingUpSharedLayout++;try{await root.ProximaBlobLayout.ensure(pane,await prepareTemplate());}finally{settingUpSharedLayout--;}if(request!==openSequence)return;activeKind=requestedKind;if(frame&&frame.parentElement!==root.ProximaBlobLayout.panel()){frame.style.visibility='hidden';frameReady=false;root.ProximaBlobLayout.panel().append(frame);}}
+  const shared=location.protocol==='papers-backpack:'&&!pageQuery.has('papers-phone');
+  const hasGo=isV2(item)&&!folders.get(item.template.folderId)?.binned;
+  if(shared){const requestedKind=activeKind;await root.ProximaFullAppFlowy?.suspend();root.ProximaBlobLayout.setTaskName(item.name);settingUpSharedLayout++;try{await root.ProximaBlobLayout.ensure(pane,hasGo?await prepareTemplate():null);}finally{settingUpSharedLayout--;}if(request!==openSequence)return;activeKind=requestedKind;if(frame&&frame.parentElement!==root.ProximaBlobLayout.panel()){frame.style.visibility='hidden';frameReady=false;root.ProximaBlobLayout.panel().append(frame);}}
   else {root.ProximaBlobLayout?.disable();if(frame&&frame.parentElement!==pane.parts.body){frame.style.visibility='hidden';frameReady=false;pane.parts.body.append(frame);}}
   renderTemplateTabs(item);
   if(activeKind==='appflowy'&&bindings(item).some(b=>b.kind==='appflowy')){cancelNavigation();note('');if(frame)frame.hidden=true;pane.classList.add('has-folder');pane.parts.loading.hidden=true;pane.parts.status.hidden=true;pane.parts.conflicts.hidden=true;startEditor(item,request);return;}
@@ -199,11 +199,11 @@
  async function selectSharedTemplate(kind){
   const item=Store.timelineIntervals().find(x=>x.id===selected);if(!item)return;
   if(kind==='task'){cancelNavigation();void root.ProximaFullAppFlowy?.suspend();root.ProximaBlobTasks?.mount(root.ProximaBlobLayout.taskPanel(),item.id);}
-  else{root.ProximaBlobTasks?.hide();if(kind==='as-you-go'){if(frame)frame.hidden=false;if(!frameReady||frameFolder!==item.template?.folderId){if(selectingSharedFiles)return;selectingSharedFiles=true;try{await mount(item.id,openSequence);}finally{selectingSharedFiles=false;}}}if(kind==='appflowy'){const binding=bindings(item).find(b=>b.kind==='appflowy');if(binding)await openEditor(binding);}}
+  else{root.ProximaBlobTasks?.hide();if(kind==='as-you-go'){if(!isV2(item)||folders.get(item.template?.folderId)?.binned){await chooseTemplate('as-you-go');return;}if(frame)frame.hidden=false;if(!frameReady||frameFolder!==item.template?.folderId){if(selectingSharedFiles)return;selectingSharedFiles=true;try{await mount(item.id,openSequence);}finally{selectingSharedFiles=false;}}}if(kind==='appflowy'){const binding=bindings(item).find(b=>b.kind==='appflowy');if(binding)await openEditor(binding);}}
  }
  async function showTask(item){
-  const shared=location.protocol==='papers-backpack:'&&bindings(item).some(b=>b.kind==='appflowy')&&isV2(item)&&!folders.get(item.template.folderId)?.binned;
-  if(shared){cancelNavigation();await root.ProximaBlobLayout.ensure(pane,await prepareTemplate());root.ProximaBlobLayout.setTaskName(item.name);root.ProximaBlobTasks.mount(root.ProximaBlobLayout.taskPanel(),item.id);void root.ProximaFullAppFlowy?.suspend();pane.classList.add('has-folder');pane.parts.loading.hidden=true;await root.ProximaBlobLayout.selectTask();return;}
+  const shared=location.protocol==='papers-backpack:'&&!pageQuery.has('papers-phone');const hasGo=isV2(item)&&!folders.get(item.template?.folderId)?.binned;
+  if(shared){cancelNavigation();await root.ProximaBlobLayout.ensure(pane,hasGo?await prepareTemplate():null);root.ProximaBlobLayout.setTaskName(item.name);root.ProximaBlobTasks.mount(root.ProximaBlobLayout.taskPanel(),item.id);void root.ProximaFullAppFlowy?.suspend();pane.classList.add('has-folder');pane.parts.loading.hidden=true;await root.ProximaBlobLayout.selectTask();return;}
 
   cancelNavigation();root.ProximaBlobLayout?.disable();void root.ProximaFullAppFlowy?.suspend();
   if(frame&&frame.parentElement!==pane.parts.body){frame.style.visibility='hidden';frameReady=false;pane.parts.body.append(frame);}

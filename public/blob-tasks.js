@@ -96,9 +96,9 @@
  let view=null; // {node,intervalId,parts,taskId,doc,revision,saving,dirty,timer}
  function build(container){
   const node=el('section','blob-task');node.setAttribute('aria-label','Current task');
-  const title=el('div','blob-task-title'),name=el('input');name.placeholder='Current task';name.maxLength=300;name.setAttribute('aria-label','Task name');const stop=el('button',null,'Give up');stop.type='button';stop.title='Drop the running task without recording it';title.append(name,stop);
+  const title=el('div','blob-task-title'),name=el('input');name.placeholder='Current task';name.maxLength=300;name.setAttribute('aria-label','Task name');const stop=el('button','blob-task-queue','×');stop.type='button';stop.hidden=true;stop.title='Give up';stop.setAttribute('aria-label','Give up running task');title.append(name);
   const main=el('div','blob-task-main'),ring=el('div','blob-task-ring');const R=108,C=2*Math.PI*R;ring.innerHTML=`<svg viewBox="0 0 240 240"><circle class="track" cx="120" cy="120" r="${R}" fill="none" stroke-width="5"/><circle class="arc" cx="120" cy="120" r="${R}" fill="none" stroke-width="5" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="0"/></svg>`;
-  const clock=el('div','blob-task-clock'),time=el('button');time.type='button';time.title='Set the countdown';const note=el('small'),queue=el('button','blob-task-queue');queue.type='button';clock.append(time,note,queue);
+  const clock=el('div','blob-task-clock'),time=el('button');time.type='button';time.title='Set the countdown';const note=el('small'),queue=el('button','blob-task-queue');queue.type='button';const countdown=el('div','blob-task-countdown');const unqueue=el('button','blob-task-queue','×');unqueue.type='button';unqueue.hidden=true;unqueue.title='Remove from queue';unqueue.setAttribute('aria-label',unqueue.title);const project=el('button','blob-task-queue blob-task-project');project.type='button';project.hidden=true;project.title='Open blob project';project.setAttribute('aria-label',project.title);countdown.append(time,queue,unqueue,stop,project);clock.append(countdown,note);
   const dial=el('div','blob-task-dial');dial.append(ring,clock);
   let dragTarget=null;
   const crank=root.ExactTimeline.createTimerCrank({
@@ -132,7 +132,7 @@
   const status=el('p','blob-task-status');status.setAttribute('role','status');
   const history=el('section','blob-task-history'),heading=el('h3',null),list=el('ol');heading.title='Task history';heading.setAttribute('aria-label','Task history');heading.innerHTML='<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 10a9 9 0 1 1 1 7M3 4v6h6m3-4v6l4 2"/></svg>';history.append(heading,list);
   node.append(title,status,main,history);container.append(node);
-  return {node,parts:{name,stop,ring,crank,started,arc:ring.querySelector('.arc'),C,time,note,queue,proof,saved,file,done,status,list}};
+  return {node,parts:{name,stop,ring,crank,started,arc:ring.querySelector('.arc'),C,time,note,queue,unqueue,project,proof,saved,file,done,status,list}};
  }
 
  function mount(container,intervalId){
@@ -157,6 +157,17 @@
    await command({action:'start',name:value,durationMs:durationOf(item)});};
   p.name.taskKey=(e=>{if(e.key==='Enter'){e.preventDefault();p.name.blur();}if(e.key==='Escape'){const r=runningOf(blobOf(view.intervalId));p.name.value=r?.name||blobOf(view.intervalId)?.queuedTask?.name||'';p.name.blur();}});
   p.name.addEventListener('blur',()=>void start());
+  p.project.onclick=()=>{
+   const id=view.intervalId;
+   if(new URLSearchParams(location.search).has('papers-task-widget'))document.title='papers-proxima-open-blob:'+id;
+   else void root.ProximaBlobWorkspaces?.open(id);
+  };
+  p.unqueue.onclick=async()=>{
+   if(p.unqueue.disabled||!blobOf(view.intervalId)?.queuedTask)return;
+   p.unqueue.disabled=true;
+   try{await command({action:'unqueue'});}
+   finally{p.unqueue.disabled=false;}
+  };
   p.queue.onclick=async()=>{
    const item=blobOf(view.intervalId);if(!item||p.queue.disabled)return;
    p.queue.disabled=true;
@@ -248,6 +259,9 @@
   if(!running&&view.taskId){void flushProof();view.taskId=null;view.doc=null;paintEditor(emptyProof());}
   if(document.activeElement!==p.name)p.name.value=running?running.name:item.queuedTask?.name??(p.name.value&&!force?p.name.value:'');
   const blocked=!running&&Store.liveTimelineTask();
+  p.project.hidden=!(running||item.queuedTask);
+  if(!p.project.hidden)root.ExactTimeline.paintBlobProjectIcon(p.project,item);
+  p.unqueue.hidden=!item.queuedTask||!!running;
   p.queue.hidden=!!running||!!item.taskBlob;
   p.queue.disabled=!!item.queuedTask&&!!blocked;
   p.queue.textContent=item.queuedTask?'▶':'+';

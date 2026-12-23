@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Proxima</title>
 <link rel="stylesheet" href="app.css?v=search-hit-area-20261111">
-<link rel="stylesheet" href="blob-workspaces.css?v=clock-drag-pill-20261113">
+<link rel="stylesheet" href="blob-workspaces.css?v=task-project-focus-20261113">
 </head>
 <body>
 <!-- One quiet channel for every refused action. A refusal is a sentence the
@@ -47,7 +47,8 @@
       <div id="scheduleResize" class="schedule-bottom-edge" role="separator" aria-label="Resize calendar" aria-orientation="horizontal" tabindex="0"></div>
     </div>
     <div id="calendarTimelineDivider" class="calendar-timeline-divider" role="separator" aria-label="Resize Calendar and Blob Timeline preview" aria-orientation="horizontal" aria-valuemin="20" aria-valuemax="85" tabindex="0" hidden></div>
-    <div id="calendarTimelinePeek" class="calendar-timeline-peek" aria-label="Navigation-only blob timeline preview" hidden>
+    <div id="calendarTimelinePeek" class="calendar-timeline-peek" aria-label="Live blobs" hidden>
+      <div id="calendarLiveBlobs" class="calendar-live-blobs" role="list" aria-label="Live blobs"></div>
       <div id="calendarTimelineNavigator" class="calendar-timeline-navigator" tabindex="0" role="region" aria-label="Browse blob timeline: drag to pan, scroll to browse rows, Shift-scroll horizontally, Control-scroll to zoom. Editing is disabled."></div>
       <div class="calendar-timeline-nav-tools" aria-label="Preview timeline zoom">
         <button type="button" id="calendarTimelineZoomOut" aria-label="Zoom out in timeline preview" title="Zoom out">−</button>
@@ -313,6 +314,6 @@
 </dialog>
 
 <script src="device-view.js"></script><script src="phone-local.js"></script><script src="persistence.js?v=task-widget-20261112"></script><script src="sync-core.js"></script><script src="workspace-domain.js"></script><script src="workspace-replica.js"></script><script src="workspace-runtime.js"></script><script src="proxima-sync.js"></script>
-<script src="bootstrap.js?v=clock-drag-pill-20261113"></script><script src="device-copy.js?v=blob-search-20261111"></script><script src="bop-monitor.js?v=public-links-20261102"></script><script src="device-mirror.js"></script><script src="proxima-conflicts.js"></script><script src="ui-scale.js"></script><script src="timeline-fit.js"></script>
+<script src="bootstrap.js?v=task-project-focus-20261113"></script><script src="device-copy.js?v=blob-search-20261111"></script><script src="bop-monitor.js?v=public-links-20261102"></script><script src="device-mirror.js"></script><script src="proxima-conflicts.js"></script><script src="ui-scale.js"></script><script src="timeline-fit.js"></script>
 </body>
 </html>
