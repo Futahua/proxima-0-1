@@ -951,7 +951,7 @@
     .papers-task-widget-timeline > .exact-timer-card{-webkit-app-region:drag;scrollbar-width:none}
     .papers-task-widget-timeline > .exact-task-card{-webkit-app-region:no-drag;scrollbar-width:none}
     .papers-task-widget-timeline :is(input,textarea,select,button,a,label,[contenteditable],.exact-timer-crank,.blob-task-ring,.blob-task-proof,.blob-task-history,.blob-task-done,.exact-widget-queue,.exact-widget-queue *, .exact-widget-queue-picker,.exact-widget-queue-picker *){-webkit-app-region:no-drag}
-    .papers-task-widget-timeline > :is(.exact-task-card,.exact-timer-card){position:absolute!important;inset:0!important;width:auto!important;max-width:none!important;max-height:100vh!important;border-radius:7px!important;box-shadow:none!important;overflow:auto;scrollbar-width:none}
+    .papers-task-widget-timeline > :is(.exact-task-card,.exact-timer-card){position:absolute!important;top:0!important;left:0!important;right:0!important;bottom:auto!important;min-height:100%!important;width:auto!important;max-width:none!important;max-height:100vh!important;border-radius:7px!important;box-shadow:none!important;overflow:auto;scrollbar-width:none}
     :root:not([data-proxima-manual-size]) .papers-task-widget-timeline > .exact-task-card{max-height:100vh!important}
    `;
    document.head.append(style);
