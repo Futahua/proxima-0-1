@@ -2984,7 +2984,16 @@
     };
     const reportHeight=()=>{
       if(!onResize)return;
-      const h=bar.offsetHeight+list.scrollHeight+4;
+      const cs=getComputedStyle(list);
+      const pad=(parseFloat(cs.paddingTop)||0)+(parseFloat(cs.paddingBottom)||0);
+      let contentH=pad;
+      for(const child of list.children){
+        const r=child.getBoundingClientRect();
+        contentH+=r.height;
+      }
+      const gap=parseFloat(cs.rowGap||cs.gap)||0;
+      if(list.children.length>1)contentH+=gap*(list.children.length-1);
+      const h=Math.ceil(bar.offsetHeight+contentH+6);
       onResize(h);
     };
     const repaint=(animate=false)=>{
