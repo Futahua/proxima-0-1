@@ -84,20 +84,39 @@
   const node=pane();if(!node||node.hidden)return;
   event.preventDefault();event.stopImmediatePropagation();setFull(!isFull(node));
  },true);
+ function toggleBlobPane(shiftKey=false){
+  lastBlob=root.ProximaBlobWorkspaces?.lastOpened?.()||lastBlob;
+  const node=pane(),open=node&&!node.hidden;
+  if(shiftKey){
+   // Shift+Tab: inline fullscreen for the open pane (or open the last blob in fullscreen).
+   if(open){setFull(!isFull(node));return true;}
+   if(lastBlob&&root.ProximaBlobWorkspaces&&Store.timelineIntervals().some(x=>x.id===lastBlob)){write(FULL_KEY,'1');if(node)node.classList.add('blob-pane-full');root.ProximaBlobWorkspaces.toggle(lastBlob);return true;}
+   return false;
+  }
+  if(open){root.ProximaBlobWorkspaces.close();return true;}
+  if(lastBlob&&root.ProximaBlobWorkspaces&&Store.timelineIntervals().some(x=>x.id===lastBlob)){root.ProximaBlobWorkspaces.toggle(lastBlob);return true;}
+  return false;
+ }
  // Capture phase: the timeline stops Tab key events before they reach the window.
  addEventListener('keydown',event=>{
   if(event.key!=='Tab'||event.repeat||event.ctrlKey||event.altKey||event.metaKey)return;
   if(typing(event.target)||projectPage()||[...document.querySelectorAll('dialog[open],[role=dialog]')].some(node=>node.getClientRects().length))return;
-  lastBlob=root.ProximaBlobWorkspaces?.lastOpened?.()||lastBlob;
-  const node=pane(),open=node&&!node.hidden;
-  if(event.shiftKey){
-   // Shift+Tab: inline fullscreen for the open pane (or open the last blob in fullscreen).
-   if(open){event.preventDefault();event.stopImmediatePropagation();setFull(!isFull(node));return;}
-   if(lastBlob&&root.ProximaBlobWorkspaces&&Store.timelineIntervals().some(x=>x.id===lastBlob)){event.preventDefault();event.stopImmediatePropagation();write(FULL_KEY,'1');if(node)node.classList.add('blob-pane-full');root.ProximaBlobWorkspaces.toggle(lastBlob);}
-   return;
-  }
-  if(open){event.preventDefault();event.stopImmediatePropagation();root.ProximaBlobWorkspaces.close();return;}
-  if(lastBlob&&root.ProximaBlobWorkspaces&&Store.timelineIntervals().some(x=>x.id===lastBlob)){event.preventDefault();event.stopImmediatePropagation();root.ProximaBlobWorkspaces.toggle(lastBlob);}
+  if(toggleBlobPane(event.shiftKey)){event.preventDefault();event.stopImmediatePropagation();}
+ },true);
+ const isMmbTabStrip=target=>{
+  if(!(target instanceof Element)||projectPage())return false;
+  if([...document.querySelectorAll('dialog[open],[role=dialog]')].some(node=>node.getClientRects().length))return false;
+  if(target.closest('button,a,input,select,textarea,.life-progress-clock,.pane-window-tab'))return false;
+  return !!target.closest('.schedule-head,.window-slice-header,.blob-workspace-pane>header');
+ };
+ addEventListener('mousedown',event=>{
+  if(event.button!==1||!isMmbTabStrip(event.target))return;
+  event.preventDefault();event.stopImmediatePropagation();
+  toggleBlobPane(event.shiftKey);
+ },true);
+ addEventListener('auxclick',event=>{
+  if(event.button!==1||!isMmbTabStrip(event.target))return;
+  event.preventDefault();event.stopImmediatePropagation();
  },true);
 
  // Template tabs look and drag like Papers' own tab strip; their order is remembered per blob.
