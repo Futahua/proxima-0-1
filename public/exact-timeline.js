@@ -914,7 +914,11 @@
     if(widgetQueue.parentElement!==taskCard)taskCard.append(widgetQueue);
     if(queueAdd.parentElement!==widgetQueue)widgetQueue.append(queueAdd);
     timerCard.hidden=true;
-    if(taskCardFor!==running.id){taskCardFor=running.id;tasks.mount(taskCard,running.id);}
+    const cur=tasks.current?.();
+    if(taskCardFor!==running.id||!cur||cur.container!==taskCard||cur.intervalId!==running.id||cur.hidden){
+     taskCardFor=running.id;
+     tasks.mount(taskCard,running.id);
+    }
     taskCard.hidden=false;
    }else{
     if(taskCardFor!==null){tasks?.hide();taskCardFor=null;}
@@ -968,6 +972,7 @@
     },
     popIn(){
      clearTimeout(widgetPopOutReset);
+     updateTaskWidget();
      resetWidgetCardMotion();
      if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
      const card=element.querySelector(':scope > .exact-task-card:not([hidden]), :scope > .exact-timer-card:not([hidden])');
